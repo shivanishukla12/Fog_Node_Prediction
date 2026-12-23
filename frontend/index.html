@@ -1,0 +1,953 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Fog Node XAI Monitor</title>
+<meta name="description" content="Predict fog-node condition from telemetry and explain the prediction with SHAP and LIME." />
+
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1420'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%2338bdf8'/%3E%3Cpath d='M9 9a10 10 0 0 0 0 14M23 9a10 10 0 0 1 0 14' stroke='%2338bdf8' stroke-width='2.2' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+
+<script>
+tailwind.config = {
+  theme: {
+    extend: {
+      fontFamily: {
+        sans: ['Inter', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+        mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
+      },
+      colors: {
+        ink:   { 900:'#070b12', 850:'#0a0f18', 800:'#0d1420', 750:'#111a28', 700:'#16202f', 600:'#1d2a3d', 500:'#273549' },
+        mist:  { 100:'#e6edf7', 200:'#c6d4e6', 300:'#9fb3cd', 400:'#7d91ab', 500:'#5e7186' },
+        good:  { 400:'#34d399', 500:'#10b981', 600:'#059669' },
+        warn:  { 400:'#fbbf24', 500:'#f59e0b', 600:'#d97706' },
+        bad:   { 400:'#ff7a90', 500:'#ff5470', 600:'#e11d48' },
+        cyan:  { 400:'#38bdf8', 500:'#0ea5e9', 600:'#0284c7' },
+      },
+    },
+  },
+};
+</script>
+
+<style>
+  :root { color-scheme: dark; }
+  html, body { background: #070b12; }
+  body {
+    background-image:
+      radial-gradient(900px 500px at 12% -8%, rgba(56,189,248,.10), transparent 60%),
+      radial-gradient(800px 460px at 92% 0%, rgba(255,84,112,.08), transparent 62%);
+    background-attachment: fixed;
+  }
+
+  /* ---------- scrollbars ---------- */
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track { background: #0a0f18; }
+  ::-webkit-scrollbar-thumb { background: #273549; border-radius: 6px; border: 2px solid #0a0f18; }
+  ::-webkit-scrollbar-thumb:hover { background: #38506e; }
+
+  /* ---------- range sliders ---------- */
+  input[type="range"] { -webkit-appearance: none; appearance: none; background: transparent; cursor: grab; }
+  input[type="range"]:active { cursor: grabbing; }
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 7px; border-radius: 999px;
+    background: linear-gradient(to right, var(--fill) 0%, var(--fill) var(--pct), #1d2a3d var(--pct), #1d2a3d 100%);
+  }
+  input[type="range"]::-moz-range-track {
+    height: 7px; border-radius: 999px;
+    background: linear-gradient(to right, var(--fill) 0%, var(--fill) var(--pct), #1d2a3d var(--pct), #1d2a3d 100%);
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 18px; height: 18px; margin-top: -5.5px; border-radius: 999px;
+    background: #e6edf7; border: 3px solid var(--fill);
+    box-shadow: 0 0 0 3px rgba(7,11,18,.9), 0 3px 10px rgba(0,0,0,.55);
+    transition: transform .12s ease, box-shadow .12s ease;
+  }
+  input[type="range"]::-moz-range-thumb {
+    width: 18px; height: 18px; border-radius: 999px;
+    background: #e6edf7; border: 3px solid var(--fill);
+    box-shadow: 0 0 0 3px rgba(7,11,18,.9), 0 3px 10px rgba(0,0,0,.55);
+  }
+  input[type="range"]:hover::-webkit-slider-thumb { transform: scale(1.14); }
+  input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px rgba(56,189,248,.45); }
+
+  /* ---------- status glow ---------- */
+  @keyframes pulseGood { 0%,100% { box-shadow: 0 0 0 0 rgba(16,185,129,.34), inset 0 1px 0 rgba(255,255,255,.05); } 50% { box-shadow: 0 0 46px 6px rgba(16,185,129,.26), inset 0 1px 0 rgba(255,255,255,.05); } }
+  @keyframes pulseWarn { 0%,100% { box-shadow: 0 0 0 0 rgba(245,158,11,.40), inset 0 1px 0 rgba(255,255,255,.05); } 50% { box-shadow: 0 0 52px 8px rgba(245,158,11,.32), inset 0 1px 0 rgba(255,255,255,.05); } }
+  @keyframes pulseBad  { 0%,100% { box-shadow: 0 0 0 0 rgba(255,84,112,.46), inset 0 1px 0 rgba(255,255,255,.05); } 50% { box-shadow: 0 0 62px 10px rgba(255,84,112,.40), inset 0 1px 0 rgba(255,255,255,.05); } }
+  .glow-healthy  { animation: pulseGood 2.6s ease-in-out infinite; }
+  .glow-overload { animation: pulseWarn 1.9s ease-in-out infinite; }
+  .glow-critical { animation: pulseBad  1.25s ease-in-out infinite; }
+
+  @keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  .fade-up { animation: fadeUp .34s cubic-bezier(.22,1,.36,1) both; }
+
+  @keyframes shimmer { 100% { transform: translateX(100%); } }
+  .shimmer { position: relative; overflow: hidden; }
+  .shimmer::after {
+    content:''; position:absolute; inset:0; transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,.055), transparent);
+    animation: shimmer 1.4s infinite;
+  }
+
+  @keyframes ring { 0% { transform: scale(.82); opacity:.85 } 100% { transform: scale(2.1); opacity:0 } }
+  .ping-ring::before {
+    content:''; position:absolute; inset:0; border-radius:999px;
+    border:1px solid currentColor; animation: ring 2s ease-out infinite;
+  }
+
+  /* ---------- tooltips ---------- */
+  .tip { position: relative; }
+  .tip-body {
+    position:absolute; left:50%; bottom:calc(100% + 10px); transform: translateX(-50%) translateY(4px);
+    width: 232px; padding:.6rem .7rem; border-radius:.6rem;
+    background:#16202f; color:#c6d4e6; border:1px solid #273549;
+    font-size:11.5px; line-height:1.45; text-align:left;
+    opacity:0; pointer-events:none; transition: opacity .15s ease, transform .15s ease;
+    box-shadow: 0 12px 34px rgba(0,0,0,.6); z-index:60;
+  }
+  .tip-body::after {
+    content:''; position:absolute; top:100%; left:50%; margin-left:-5px;
+    border:5px solid transparent; border-top-color:#16202f;
+  }
+  .tip:hover .tip-body, .tip:focus-within .tip-body { opacity:1; transform: translateX(-50%) translateY(0); }
+
+  /* header metrics chip: only once metrics have loaded, and only on wide screens */
+  #metricsChip { display: none; }
+  @media (min-width: 1024px) { #metricsChip.ready { display: flex; } }
+
+  .seg-active { background:#1d2a3d; box-shadow: inset 0 0 0 1px #38506e, 0 2px 10px rgba(0,0,0,.4); }
+  .num { font-variant-numeric: tabular-nums; }
+  [x-cloak] { display: none !important; }
+</style>
+</head>
+
+<body class="font-sans text-mist-100 min-h-screen antialiased selection:bg-cyan-500/30">
+
+<!-- ====================== HEADER ====================== -->
+<header class="sticky top-0 z-40 border-b border-ink-600/70 bg-ink-900/85 backdrop-blur-xl">
+  <div class="mx-auto max-w-[1600px] px-4 sm:px-6 lg:px-8">
+    <div class="flex h-16 items-center justify-between gap-4">
+
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-cyan-500/25 to-bad-500/25 ring-1 ring-ink-500">
+          <i data-lucide="radio-tower" class="h-5 w-5 text-cyan-400"></i>
+        </div>
+        <div class="min-w-0">
+          <h1 class="truncate text-[15px] font-bold leading-tight tracking-tight">Fog Node XAI Monitor</h1>
+          <p class="truncate text-[11.5px] text-mist-400">Condition prediction with SHAP &amp; LIME explanations</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 sm:gap-3">
+        <div id="metricsChip" class="items-center gap-2 rounded-lg border border-ink-600 bg-ink-800/70 px-3 py-1.5 text-[11px] text-mist-300 whitespace-nowrap">
+          <i data-lucide="target" class="h-3.5 w-3.5 text-mist-400"></i>
+          <span id="metricsChipText" class="num">held-out accuracy —</span>
+        </div>
+        <div id="statusPill" class="flex items-center gap-2 rounded-lg border border-ink-600 bg-ink-800/70 px-3 py-1.5">
+          <span id="statusDot" class="relative h-2 w-2 rounded-full bg-mist-500 text-mist-500"></span>
+          <span id="statusText" class="text-[11.5px] font-semibold text-mist-300">connecting…</span>
+        </div>
+        <a id="apiDocsLink" href="/docs" target="_blank" rel="noopener"
+           class="hidden sm:flex items-center gap-1.5 rounded-lg border border-ink-600 bg-ink-800/70 px-3 py-1.5 text-[11.5px] font-semibold text-mist-300 transition hover:border-ink-500 hover:text-mist-100">
+          <i data-lucide="book-open" class="h-3.5 w-3.5"></i> API
+        </a>
+      </div>
+    </div>
+  </div>
+</header>
+
+<!-- ====================== OFFLINE BANNER ====================== -->
+<div id="offlineBanner" class="hidden border-b border-bad-500/30 bg-bad-600/10">
+  <div class="mx-auto flex max-w-[1600px] items-start gap-3 px-4 py-3 sm:px-6 lg:px-8">
+    <i data-lucide="plug-zap" class="mt-0.5 h-4 w-4 shrink-0 text-bad-400"></i>
+    <div class="text-[12.5px] leading-relaxed">
+      <p class="font-semibold text-bad-400">Backend unreachable at <span id="offlineApiUrl" class="font-mono">http://127.0.0.1:8000</span></p>
+      <p class="text-mist-300">Start it with <span class="rounded bg-ink-750 px-1.5 py-0.5 font-mono text-[11.5px] text-mist-200">cd backend &amp;&amp; python app.py</span>, then press Retry.</p>
+    </div>
+    <button onclick="checkHealth(true)" class="ml-auto shrink-0 rounded-lg border border-bad-500/40 px-3 py-1.5 text-[11.5px] font-semibold text-bad-400 transition hover:bg-bad-500/10">Retry</button>
+  </div>
+</div>
+
+<!-- ====================== MAIN ====================== -->
+<main class="mx-auto max-w-[1600px] px-4 pb-16 pt-6 sm:px-6 lg:px-8">
+  <div class="grid grid-cols-1 gap-5 xl:grid-cols-12">
+
+    <!-- ============ LEFT: CONTROLS ============ -->
+    <section class="xl:col-span-4 space-y-4 xl:sticky xl:top-[4.75rem] xl:self-start xl:max-h-[calc(100vh-5.75rem)] xl:overflow-y-auto xl:pr-1 xl:pb-2">
+
+      <!-- Telemetry -->
+      <div class="rounded-2xl border border-ink-600 bg-ink-800/60 shadow-2xl shadow-black/40">
+        <div class="flex items-center justify-between gap-3 border-b border-ink-600/80 px-5 py-4">
+          <div class="flex items-center gap-2.5">
+            <i data-lucide="sliders-horizontal" class="h-4 w-4 text-cyan-400"></i>
+            <h2 class="text-[13.5px] font-bold tracking-tight">Node Telemetry</h2>
+          </div>
+          <button id="randomBtn" class="flex items-center gap-1.5 rounded-lg border border-ink-600 px-2.5 py-1.5 text-[11px] font-semibold text-mist-300 transition hover:border-ink-500 hover:text-mist-100">
+            <i data-lucide="dices" class="h-3.5 w-3.5"></i> Randomise
+          </button>
+        </div>
+
+        <!-- scenario presets -->
+        <div class="border-b border-ink-600/80 px-5 py-3.5">
+          <p class="mb-2 text-[10.5px] font-semibold uppercase tracking-wider text-mist-500">Scenario presets</p>
+          <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <button data-preset="healthy"  class="preset group flex items-center justify-center gap-1.5 rounded-lg border border-ink-600 bg-ink-750/60 px-2 py-2 text-[11px] font-semibold text-mist-300 transition hover:border-good-500/50 hover:text-good-400">
+              <i data-lucide="shield-check" class="h-3.5 w-3.5"></i> Healthy
+            </button>
+            <button data-preset="overloaded" class="preset group flex items-center justify-center gap-1.5 rounded-lg border border-ink-600 bg-ink-750/60 px-2 py-2 text-[11px] font-semibold text-mist-300 transition hover:border-warn-500/50 hover:text-warn-400">
+              <i data-lucide="flame" class="h-3.5 w-3.5"></i> Overload
+            </button>
+            <button data-preset="failure"   class="preset group flex items-center justify-center gap-1.5 rounded-lg border border-ink-600 bg-ink-750/60 px-2 py-2 text-[11px] font-semibold text-mist-300 transition hover:border-bad-500/50 hover:text-bad-400">
+              <i data-lucide="triangle-alert" class="h-3.5 w-3.5"></i> Failure
+            </button>
+            <button data-preset="documented" class="preset group flex items-center justify-center gap-1.5 rounded-lg border border-ink-600 bg-ink-750/60 px-2 py-2 text-[11px] font-semibold text-mist-300 transition hover:border-cyan-500/50 hover:text-cyan-400">
+              <i data-lucide="file-text" class="h-3.5 w-3.5"></i> README
+            </button>
+          </div>
+        </div>
+
+        <div id="sliders" class="divide-y divide-ink-700/60"></div>
+      </div>
+
+      <!-- Model -->
+      <div class="rounded-2xl border border-ink-600 bg-ink-800/60 shadow-2xl shadow-black/40">
+        <div class="flex items-center gap-2.5 border-b border-ink-600/80 px-5 py-4">
+          <i data-lucide="brain-circuit" class="h-4 w-4 text-cyan-400"></i>
+          <h2 class="text-[13.5px] font-bold tracking-tight">Inference Model</h2>
+        </div>
+        <div class="p-5">
+          <div id="modelToggle" class="grid grid-cols-3 gap-1.5 rounded-xl border border-ink-600 bg-ink-850/80 p-1.5"></div>
+
+          <!-- LSTM history -->
+          <div id="historyPanel" class="mt-4 hidden rounded-xl border border-cyan-500/25 bg-cyan-500/[0.06] p-3.5">
+            <div class="flex items-start gap-2.5">
+              <i data-lucide="history" class="mt-0.5 h-4 w-4 shrink-0 text-cyan-400"></i>
+              <div class="min-w-0 flex-1">
+                <p class="text-[11.5px] font-semibold text-cyan-400">Temporal lookback buffer</p>
+                <p class="mt-1 text-[11px] leading-relaxed text-mist-300">
+                  The LSTM reads a window of <span class="font-mono" id="seqLenText">10</span> consecutive observations.
+                  Each run appends the current telemetry to this buffer.
+                </p>
+                <div class="mt-2.5 flex items-center gap-2">
+                  <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-ink-700">
+                    <div id="historyBar" class="h-full rounded-full bg-cyan-500 transition-all duration-500" style="width:0%"></div>
+                  </div>
+                  <span id="historyCount" class="num shrink-0 font-mono text-[11px] text-mist-300">0 / 9</span>
+                  <button id="clearHistory" class="shrink-0 rounded-md border border-ink-600 px-2 py-1 text-[10.5px] font-semibold text-mist-400 transition hover:text-mist-100">Clear</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- run -->
+          <button id="runBtn"
+            class="group mt-4 flex w-full items-center justify-center gap-2.5 rounded-xl bg-gradient-to-r from-cyan-600 to-cyan-500 px-5 py-3.5 text-[13.5px] font-bold text-white shadow-lg shadow-cyan-900/40 transition hover:from-cyan-500 hover:to-cyan-400 focus:outline-none focus-visible:ring-4 focus-visible:ring-cyan-500/40 disabled:cursor-not-allowed disabled:opacity-55">
+            <i data-lucide="play" class="h-4 w-4 transition group-hover:scale-110"></i>
+            <span id="runBtnText">Run Prediction &amp; Explain</span>
+          </button>
+
+          <label class="mt-3 flex cursor-pointer items-center justify-center gap-2 text-[11.5px] text-mist-400">
+            <input type="checkbox" id="autoRun" class="h-3.5 w-3.5 rounded border-ink-500 bg-ink-750 text-cyan-500 focus:ring-cyan-500/40" />
+            Auto-run when telemetry changes
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ RIGHT: RESULTS ============ -->
+    <section class="xl:col-span-8 space-y-4">
+
+      <!-- empty state -->
+      <div id="emptyState" class="grid min-h-[calc(100vh-7.5rem)] place-items-center rounded-2xl border border-dashed border-ink-600 bg-ink-800/35 px-6 py-16 text-center">
+        <div class="flex max-w-sm flex-col items-center">
+          <div class="relative mb-5 grid h-16 w-16 place-items-center rounded-2xl bg-ink-750 text-cyan-400 ring-1 ring-ink-600">
+            <i data-lucide="activity" class="h-7 w-7"></i>
+          </div>
+          <h3 class="text-[15px] font-bold">No prediction yet</h3>
+          <p class="mt-1.5 text-[12.5px] leading-relaxed text-mist-400">
+            Set the telemetry values or pick a scenario preset, choose a model, then run a prediction to see the
+            node's condition and why the model reached it.
+          </p>
+          <div class="mt-6 flex flex-wrap items-center justify-center gap-2 text-[11px] text-mist-500">
+            <kbd class="rounded border border-ink-600 bg-ink-750 px-1.5 py-0.5 font-mono">Enter</kbd>
+            <span>runs a prediction</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- results -->
+      <div id="results" class="hidden space-y-5">
+
+        <!-- status + probabilities -->
+        <div class="grid grid-cols-1 gap-5 lg:grid-cols-5">
+
+          <!-- status card -->
+          <div id="statusCard" class="lg:col-span-3 relative overflow-hidden rounded-2xl border p-6">
+            <div id="statusCardGlow" class="pointer-events-none absolute -right-20 -top-20 h-56 w-56 rounded-full blur-3xl opacity-25"></div>
+            <div class="relative">
+              <div class="flex items-start justify-between gap-4">
+                <div class="min-w-0">
+                  <p class="text-[10.5px] font-bold uppercase tracking-[0.14em] text-mist-400">Predicted condition</p>
+                  <h2 id="statusTitle" class="mt-2 text-[30px] font-extrabold leading-none tracking-tight sm:text-[34px]">—</h2>
+                  <p id="statusDesc" class="mt-2.5 max-w-md text-[12.5px] leading-relaxed text-mist-300">—</p>
+                </div>
+                <div id="statusIcon" class="grid h-14 w-14 shrink-0 place-items-center rounded-2xl">
+                  <i data-lucide="help-circle" class="h-7 w-7"></i>
+                </div>
+              </div>
+
+              <div class="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                <div class="rounded-xl bg-ink-900/55 px-3.5 py-3 ring-1 ring-white/[0.06]">
+                  <p class="text-[10px] font-semibold uppercase tracking-wider text-mist-500">Confidence</p>
+                  <p id="mConfidence" class="num mt-1 font-mono text-[19px] font-bold">—</p>
+                </div>
+                <div class="rounded-xl bg-ink-900/55 px-3.5 py-3 ring-1 ring-white/[0.06]">
+                  <p class="text-[10px] font-semibold uppercase tracking-wider text-mist-500">Overload prob.</p>
+                  <p id="mOverload" class="num mt-1 font-mono text-[19px] font-bold">—</p>
+                </div>
+                <div class="col-span-2 rounded-xl bg-ink-900/55 px-3.5 py-3 ring-1 ring-white/[0.06] sm:col-span-1">
+                  <p class="text-[10px] font-semibold uppercase tracking-wider text-mist-500">Adverse prob.</p>
+                  <p id="mAdverse" class="num mt-1 font-mono text-[19px] font-bold">—</p>
+                </div>
+              </div>
+
+              <div class="mt-5 flex items-start gap-2.5 rounded-xl bg-ink-900/40 px-3.5 py-3 ring-1 ring-white/[0.05]">
+                <i data-lucide="lightbulb" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-mist-500"></i>
+                <p id="statusSummary" class="text-[11.5px] leading-relaxed text-mist-300">—</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- class probabilities -->
+          <div class="lg:col-span-2 rounded-2xl border border-ink-600 bg-ink-800/60 p-5">
+            <div class="mb-4 flex items-center gap-2.5">
+              <i data-lucide="chart-column" class="h-4 w-4 text-cyan-400"></i>
+              <h3 class="text-[13px] font-bold tracking-tight">Class probabilities</h3>
+            </div>
+            <div id="classBars" class="space-y-3.5"></div>
+            <div class="mt-5 border-t border-ink-700/70 pt-3.5">
+              <p class="text-[10px] font-semibold uppercase tracking-wider text-mist-500">Top drivers</p>
+              <div id="drivers" class="mt-2 flex flex-wrap gap-1.5"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- explanations -->
+        <div class="rounded-2xl border border-ink-600 bg-ink-800/60">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-ink-600/80 px-5 py-3.5">
+            <div class="flex items-center gap-2.5">
+              <i data-lucide="scan-search" class="h-4 w-4 text-cyan-400"></i>
+              <h3 class="text-[13.5px] font-bold tracking-tight">Explainable AI</h3>
+            </div>
+            <div class="flex items-center gap-1.5 rounded-lg border border-ink-600 bg-ink-850/80 p-1">
+              <button data-tab="shap" class="xtab seg-active rounded-md px-3.5 py-1.5 text-[11.5px] font-semibold text-mist-100">SHAP</button>
+              <button data-tab="lime" class="xtab rounded-md px-3.5 py-1.5 text-[11.5px] font-semibold text-mist-400 transition hover:text-mist-200">LIME</button>
+            </div>
+          </div>
+
+          <div class="p-5">
+            <p id="xaiNote" class="mb-4 rounded-lg border border-ink-600/70 bg-ink-850/60 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-mist-300"></p>
+
+            <div class="relative overflow-hidden rounded-xl border border-ink-600 bg-ink-900">
+              <div id="xaiSkeleton" class="shimmer hidden h-[380px] w-full bg-ink-850"></div>
+              <img id="xaiImage" alt="Feature attribution plot" class="hidden w-full" />
+              <div id="xaiError" class="hidden grid place-items-center gap-2 px-6 py-20 text-center">
+                <i data-lucide="image-off" class="h-6 w-6 text-mist-500"></i>
+                <p class="text-[12.5px] text-mist-400">Explanation image could not be loaded.</p>
+              </div>
+            </div>
+
+            <div class="mt-4 flex flex-wrap items-center gap-2">
+              <a id="xaiOpen" href="#" target="_blank" rel="noopener"
+                 class="flex items-center gap-1.5 rounded-lg border border-ink-600 px-3 py-1.5 text-[11.5px] font-semibold text-mist-300 transition hover:border-ink-500 hover:text-mist-100">
+                <i data-lucide="external-link" class="h-3.5 w-3.5"></i> Open full size
+              </a>
+              <a id="limeHtml" href="#" target="_blank" rel="noopener"
+                 class="hidden items-center gap-1.5 rounded-lg border border-ink-600 px-3 py-1.5 text-[11.5px] font-semibold text-mist-300 transition hover:border-ink-500 hover:text-mist-100">
+                <i data-lucide="code-xml" class="h-3.5 w-3.5"></i> Interactive LIME report
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <!-- contributions table -->
+        <div class="rounded-2xl border border-ink-600 bg-ink-800/60">
+          <div class="flex items-center gap-2.5 border-b border-ink-600/80 px-5 py-3.5">
+            <i data-lucide="table-2" class="h-4 w-4 text-cyan-400"></i>
+            <h3 class="text-[13.5px] font-bold tracking-tight">Per-feature contributions</h3>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-[12px]">
+              <thead>
+                <tr class="border-b border-ink-700/70 text-left text-[10px] uppercase tracking-wider text-mist-500">
+                  <th class="px-5 py-2.5 font-semibold">Feature</th>
+                  <th class="px-5 py-2.5 text-right font-semibold">Value</th>
+                  <th class="px-5 py-2.5 text-right font-semibold">SHAP φ</th>
+                  <th class="px-5 py-2.5 text-right font-semibold">LIME w</th>
+                  <th class="w-[34%] px-5 py-2.5 font-semibold">Influence</th>
+                </tr>
+              </thead>
+              <tbody id="contribBody" class="divide-y divide-ink-700/50"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- provenance -->
+        <div class="rounded-2xl border border-ink-600 bg-ink-800/40 px-5 py-4">
+          <div class="flex items-center gap-2.5">
+            <i data-lucide="info" class="h-3.5 w-3.5 text-mist-500"></i>
+            <h3 class="text-[10.5px] font-bold uppercase tracking-wider text-mist-500">Run details</h3>
+          </div>
+          <dl id="provenance" class="mt-3 grid grid-cols-2 gap-x-6 gap-y-2.5 sm:grid-cols-3 lg:grid-cols-4"></dl>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<!-- ====================== TOASTS ====================== -->
+<div id="toasts" class="pointer-events-none fixed bottom-5 right-5 z-50 flex w-[340px] flex-col gap-2.5"></div>
+
+<script>
+/* =======================================================================
+   Fog Node XAI Monitor — dashboard logic
+   Talks to the FastAPI backend documented in frontend README / thesis 6.9.
+   ======================================================================= */
+
+const API = (
+  new URLSearchParams(window.location.search).get('api')
+  || window.FOG_API_URL
+  || ((window.location.protocol === 'file:' || ['5500', '3000', '5173'].includes(window.location.port))
+    ? 'http://127.0.0.1:8000'
+    : window.location.origin)
+).replace(/\/+$/, '');
+
+const state = {
+  features: [],        // slider metadata from GET /meta
+  classes: [],
+  models: [],
+  seqLength: 10,
+  model: 'rf',
+  values: {},
+  history: [],         // rolling lookback buffer for the LSTM
+  tab: 'shap',
+  last: null,
+  online: false,
+  busy: false,
+};
+
+/* ---------- scenario presets ---------- */
+const PRESETS = {
+  healthy:    { cpu_pct:18, ram_pct:26, temp_c:41, latency_ms:9,   packet_loss_pct:0.1, active_tasks:8,   bandwidth_mbps:640 },
+  overloaded: { cpu_pct:95, ram_pct:88, temp_c:62, latency_ms:210, packet_loss_pct:1.0, active_tasks:120, bandwidth_mbps:25  },
+  failure:    { cpu_pct:55, ram_pct:60, temp_c:97, latency_ms:320, packet_loss_pct:22,  active_tasks:35,  bandwidth_mbps:180 },
+  // the payload printed in the frontend README / thesis Sec. 6.9
+  documented: { cpu_pct:85, ram_pct:92, temp_c:78, latency_ms:64,  packet_loss_pct:5.2, active_tasks:29,  bandwidth_mbps:120 },
+};
+
+/* Operator-facing colour thresholds. These drive the slider track colour only —
+   they are NOT decision rules; the classification comes entirely from the model.
+   `inverted` marks a feature where a LOW reading is the bad one. */
+const THRESHOLDS = {
+  cpu_pct:         { warn: 70,  bad: 88  },
+  ram_pct:         { warn: 75,  bad: 90  },
+  temp_c:          { warn: 70,  bad: 85  },
+  latency_ms:      { warn: 80,  bad: 200 },
+  packet_loss_pct: { warn: 2,   bad: 8   },
+  active_tasks:    { warn: 70,  bad: 120 },
+  bandwidth_mbps:  { warn: 150, bad: 50, inverted: true },
+};
+
+const ICONS = {
+  cpu_pct: 'cpu', ram_pct: 'memory-stick', temp_c: 'thermometer',
+  latency_ms: 'timer', packet_loss_pct: 'unplug', active_tasks: 'layers',
+  bandwidth_mbps: 'gauge',
+};
+
+const SEVERITY = {
+  healthy:  { ring:'border-good-500/35',  bg:'bg-good-500/[0.07]',  text:'text-good-400',  glowBg:'bg-good-500',  icon:'shield-check',    cls:'glow-healthy'  },
+  overload: { ring:'border-warn-500/35',  bg:'bg-warn-500/[0.07]',  text:'text-warn-400',  glowBg:'bg-warn-500',  icon:'flame',           cls:'glow-overload' },
+  critical: { ring:'border-bad-500/40',   bg:'bg-bad-500/[0.07]',   text:'text-bad-400',   glowBg:'bg-bad-500',   icon:'triangle-alert',  cls:'glow-critical' },
+};
+
+const CLASS_COLOUR = { 'Normal':'bg-good-500', 'Overloaded':'bg-warn-500', 'Failure Risk':'bg-bad-500' };
+
+const $  = (id) => document.getElementById(id);
+const icons = () => window.lucide && lucide.createIcons();
+
+/* ---------------------------------------------------------------- toasts */
+function toast(message, kind = 'info') {
+  const tones = {
+    info:  ['border-ink-500','text-mist-200','info'],
+    good:  ['border-good-500/45','text-good-400','check-circle-2'],
+    bad:   ['border-bad-500/45','text-bad-400','alert-circle'],
+  }[kind] || ['border-ink-500','text-mist-200','info'];
+
+  const el = document.createElement('div');
+  el.className = `pointer-events-auto fade-up flex items-start gap-2.5 rounded-xl border ${tones[0]} bg-ink-800/95 px-4 py-3 text-[12.5px] shadow-2xl shadow-black/60 backdrop-blur`;
+  el.innerHTML = `<i data-lucide="${tones[2]}" class="mt-0.5 h-4 w-4 shrink-0 ${tones[1]}"></i><span class="leading-relaxed text-mist-200"></span>`;
+  el.querySelector('span').textContent = message;
+  $('toasts').appendChild(el);
+  icons();
+  setTimeout(() => {
+    el.style.transition = 'opacity .3s, transform .3s';
+    el.style.opacity = '0';
+    el.style.transform = 'translateX(14px)';
+    setTimeout(() => el.remove(), 320);
+  }, 4200);
+}
+
+/* ------------------------------------------------------------ formatting */
+const fmt = (v, spec) => spec.integer ? String(Math.round(v)) : (Math.round(v * 10) / 10).toFixed(1);
+
+/** 0 = nominal, 0.5 = elevated, 1 = severe — used to colour the slider track */
+function severityOf(name, value) {
+  const t = THRESHOLDS[name];
+  if (!t) return 0;
+  if (t.inverted) {
+    if (value >= t.warn) return 0;
+    return value <= t.bad ? 1 : 0.5;
+  }
+  if (value <= t.warn) return 0;
+  return value >= t.bad ? 1 : 0.5;
+}
+
+function trackColour(s) {
+  if (s < 0.34) return '#10b981';
+  if (s < 0.67) return '#f59e0b';
+  return '#ff5470';
+}
+
+/* ------------------------------------------------------------- rendering */
+function buildSliders() {
+  const host = $('sliders');
+  host.innerHTML = '';
+
+  state.features.forEach((spec) => {
+    const row = document.createElement('div');
+    row.className = 'px-5 py-2.5';
+    row.innerHTML = `
+      <div class="mb-1.5 flex items-center justify-between gap-3">
+        <div class="flex min-w-0 items-center gap-1.5">
+          <i data-lucide="${ICONS[spec.name] || 'circle'}" class="h-3.5 w-3.5 shrink-0 text-mist-400"></i>
+          <span class="truncate text-[11.5px] font-semibold text-mist-200">${spec.label}</span>
+          <span class="tip shrink-0" tabindex="0">
+            <i data-lucide="help-circle" class="h-3 w-3 cursor-help text-mist-500 transition hover:text-cyan-400"></i>
+            <span class="tip-body">${spec.description}<br><span class="mt-1 block text-mist-500">Range ${spec.min}–${spec.max}${spec.unit === 'count' ? '' : ' ' + spec.unit}</span></span>
+          </span>
+        </div>
+        <div class="shrink-0 font-mono text-[12px] font-bold num" data-out>
+          <span data-val>—</span><span class="ml-0.5 text-[10px] font-medium text-mist-500">${spec.unit === 'count' ? '' : spec.unit}</span>
+        </div>
+      </div>
+      <input type="range" class="h-[7px] w-full" data-name="${spec.name}"
+             min="${spec.min}" max="${spec.max}" step="${spec.step}" value="${state.values[spec.name]}" />`;
+    host.appendChild(row);
+
+    const input = row.querySelector('input');
+    const out   = row.querySelector('[data-val]');
+    const paint = () => {
+      const v = parseFloat(input.value);
+      state.values[spec.name] = v;
+      out.textContent = fmt(v, spec);
+      const s = severityOf(spec.name, v);
+      const colour = trackColour(s);
+      input.style.setProperty('--pct', ((v - spec.min) / (spec.max - spec.min) * 100) + '%');
+      input.style.setProperty('--fill', colour);
+      out.parentElement.style.color = colour;
+    };
+    input.addEventListener('input', paint);
+    input.addEventListener('change', () => { if ($('autoRun').checked) runPrediction(); });
+    paint();
+  });
+  icons();
+}
+
+function buildModelToggle() {
+  const host = $('modelToggle');
+  host.innerHTML = '';
+  state.models.forEach((m) => {
+    const b = document.createElement('button');
+    const active = m.id === state.model;
+    b.className = `relative rounded-lg px-2 py-2.5 text-[11.5px] font-bold transition ${active ? 'seg-active text-mist-100' : 'text-mist-400 hover:text-mist-200'} ${m.available ? '' : 'cursor-not-allowed opacity-40'}`;
+    b.innerHTML = `<span class="block">${m.name}</span>
+      <span class="num mt-0.5 block font-mono text-[9.5px] font-medium text-mist-500" data-acc></span>`;
+    if (!m.available) b.disabled = true;
+    b.onclick = () => { state.model = m.id; buildModelToggle(); syncHistoryPanel(); };
+    host.appendChild(b);
+  });
+  applyAccuracyBadges();
+  icons();
+}
+
+function applyAccuracyBadges() {
+  const metrics = state.metrics || {};
+  [...$('modelToggle').children].forEach((b, i) => {
+    const m = state.models[i];
+    const el = b.querySelector('[data-acc]');
+    if (el && metrics[m.id]) el.textContent = (metrics[m.id].accuracy * 100).toFixed(1) + '%';
+  });
+}
+
+function syncHistoryPanel() {
+  const isLstm = state.model === 'lstm';
+  $('historyPanel').classList.toggle('hidden', !isLstm);
+  const cap = Math.max(0, state.seqLength - 1);
+  $('historyCount').textContent = `${state.history.length} / ${cap}`;
+  $('historyBar').style.width = (cap ? (state.history.length / cap) * 100 : 0) + '%';
+  $('seqLenText').textContent = state.seqLength;
+}
+
+/* ------------------------------------------------------------- API calls */
+async function checkHealth(announce = false) {
+  try {
+    const r = await fetch(`${API}/health`, { cache: 'no-store' });
+    const d = await r.json();
+    state.online = !!d.ready;
+    setStatus(d.ready ? 'online' : 'degraded', d.ready ? 'backend online' : 'models not loaded');
+    $('offlineBanner').classList.toggle('hidden', !!d.ready);
+    if (announce && d.ready) toast('Backend connected.', 'good');
+    if (d.ready && !state.features.length) await loadMeta();
+  } catch {
+    state.online = false;
+    setStatus('offline', 'backend offline');
+    $('offlineBanner').classList.remove('hidden');
+    if (announce) toast('Still unreachable. Is the backend running?', 'bad');
+  }
+}
+
+function setStatus(kind, text) {
+  const dot = $('statusDot'), label = $('statusText');
+  dot.className = 'relative h-2 w-2 rounded-full ' + (
+    kind === 'online' ? 'bg-good-500 text-good-500 ping-ring' :
+    kind === 'degraded' ? 'bg-warn-500 text-warn-500' : 'bg-bad-500 text-bad-500');
+  label.textContent = text;
+  label.className = 'text-[11.5px] font-semibold ' + (
+    kind === 'online' ? 'text-good-400' : kind === 'degraded' ? 'text-warn-400' : 'text-bad-400');
+}
+
+async function loadMeta() {
+  const r = await fetch(`${API}/meta`);
+  const d = await r.json();
+  state.features  = d.features;
+  state.classes   = d.classes;
+  state.models    = d.models;
+  state.seqLength = d.sequence_length || 10;
+  state.metrics   = d.test_metrics || {};
+
+  state.features.forEach((f) => { if (state.values[f.name] === undefined) state.values[f.name] = f.default; });
+
+  buildSliders();
+  buildModelToggle();
+  syncHistoryPanel();
+
+  const best = Object.entries(state.metrics).sort((a, b) => b[1].accuracy - a[1].accuracy)[0];
+  if (best) {
+    $('metricsChip').classList.add('ready');
+    $('metricsChipText').textContent =
+      `held-out accuracy ${(best[1].accuracy * 100).toFixed(1)}% · n=${best[1].n.toLocaleString()}`;
+  }
+}
+
+function applyPreset(name) {
+  const p = PRESETS[name];
+  if (!p) return;
+  Object.assign(state.values, p);
+  buildSliders();
+  if ($('autoRun').checked) runPrediction();
+}
+
+function randomise() {
+  state.features.forEach((f) => {
+    const raw = f.min + Math.random() * (f.max - f.min) * 0.92;
+    state.values[f.name] = f.integer ? Math.round(raw) : Math.round(raw * 10) / 10;
+  });
+  buildSliders();
+  if ($('autoRun').checked) runPrediction();
+}
+
+/* ------------------------------------------------------------ prediction */
+async function runPrediction() {
+  if (state.busy) return;
+  if (!state.online) { toast('Backend is offline.', 'bad'); return; }
+
+  state.busy = true;
+  const btn = $('runBtn');
+  btn.disabled = true;
+  $('runBtnText').textContent = 'Running…';
+  $('xaiSkeleton').classList.remove('hidden');
+  $('xaiImage').classList.add('hidden');
+  $('xaiError').classList.add('hidden');
+
+  const payload = { model: state.model };
+  state.features.forEach((f) => {
+    payload[f.name] = f.integer ? Math.round(state.values[f.name]) : state.values[f.name];
+  });
+  if (state.model === 'lstm' && state.history.length) payload.history = state.history;
+
+  try {
+    const r = await fetch(`${API}/predict`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({}));
+      const detail = Array.isArray(err.detail)
+        ? err.detail.map(e => `${(e.loc || []).slice(-1)[0]}: ${e.msg}`).join('; ')
+        : (err.detail || `HTTP ${r.status}`);
+      throw new Error(detail);
+    }
+
+    const data = await r.json();
+    state.last = data;
+
+    // append this observation to the rolling lookback buffer
+    state.history.push(state.features.map(f => Number(payload[f.name])));
+    if (state.history.length > state.seqLength - 1) state.history.shift();
+    syncHistoryPanel();
+
+    render(data);
+    if (data.explanation_error) toast(data.explanation_error, 'bad');
+  } catch (e) {
+    toast(e.message || 'Prediction failed.', 'bad');
+    $('xaiSkeleton').classList.add('hidden');
+    checkHealth();
+  } finally {
+    state.busy = false;
+    btn.disabled = false;
+    $('runBtnText').textContent = 'Run Prediction & Explain';
+  }
+}
+
+/* ---------------------------------------------------------------- render */
+function render(d) {
+  $('emptyState').classList.add('hidden');
+  const res = $('results');
+  res.classList.remove('hidden');
+  res.classList.remove('fade-up'); void res.offsetWidth; res.classList.add('fade-up');
+
+  const sev = SEVERITY[d.severity] || SEVERITY.healthy;
+
+  // status card
+  const card = $('statusCard');
+  card.className = `lg:col-span-3 relative overflow-hidden rounded-2xl border p-6 ${sev.ring} ${sev.bg} ${sev.cls}`;
+  $('statusCardGlow').className = `pointer-events-none absolute -right-20 -top-20 h-56 w-56 rounded-full blur-3xl opacity-25 ${sev.glowBg}`;
+  $('statusTitle').textContent = d.status;
+  $('statusTitle').className = `mt-2 text-[30px] font-extrabold leading-none tracking-tight sm:text-[34px] ${sev.text}`;
+  $('statusDesc').textContent = d.class_description || '';
+  $('statusIcon').className = `grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-ink-900/55 ring-1 ring-white/[0.06] ${sev.text}`;
+  $('statusIcon').innerHTML = `<i data-lucide="${sev.icon}" class="h-7 w-7"></i>`;
+
+  countUp($('mConfidence'), d.confidence, '%');
+  countUp($('mOverload'),   d.overload_probability, '%');
+  countUp($('mAdverse'),    d.adverse_probability, '%');
+
+  // class probability bars
+  const bars = $('classBars');
+  bars.innerHTML = '';
+  Object.entries(d.class_probabilities).forEach(([name, pct]) => {
+    const top = name === d.predicted_class;
+    const el = document.createElement('div');
+    el.innerHTML = `
+      <div class="mb-1.5 flex items-center justify-between text-[11.5px]">
+        <span class="font-semibold ${top ? 'text-mist-100' : 'text-mist-400'}">${name}</span>
+        <span class="num font-mono font-bold ${top ? 'text-mist-100' : 'text-mist-400'}">${pct.toFixed(2)}%</span>
+      </div>
+      <div class="h-2 overflow-hidden rounded-full bg-ink-750">
+        <div data-fill class="h-full rounded-full ${CLASS_COLOUR[name] || 'bg-cyan-500'} transition-all duration-700 ease-out" style="width:0%"></div>
+      </div>`;
+    bars.appendChild(el);
+    requestAnimationFrame(() => { el.querySelector('[data-fill]').style.width = Math.max(pct, 0.6) + '%'; });
+  });
+
+  // plain-language summary of the attribution
+  const labelOf = (n) => (state.features.find(f => f.name === n) || {}).label || n;
+  const pos = (d.top_positive_features || []).map(labelOf);
+  const neg = (d.top_negative_features || []).map(labelOf);
+  const list = (a) => a.length < 2 ? (a[0] || '') :
+    a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+  let summary = pos.length
+    ? `${list(pos)} pushed this observation toward ${d.predicted_class}.`
+    : `No single input dominated this prediction.`;
+  if (neg.length) summary += ` ${list(neg)} pushed against it.`;
+  summary += ` Attributions describe the model's reasoning, not a physical cause in the node.`;
+  $('statusSummary').textContent = summary;
+
+  // driver chips
+  const drivers = $('drivers');
+  drivers.innerHTML = '';
+  (d.top_positive_features || []).forEach(n => drivers.appendChild(chip(labelOf(n), 'up')));
+  (d.top_negative_features || []).forEach(n => drivers.appendChild(chip(labelOf(n), 'down')));
+  if (!drivers.children.length) drivers.innerHTML = '<span class="text-[11.5px] text-mist-500">—</span>';
+
+  // XAI note
+  $('xaiNote').textContent = state.tab === 'shap'
+    ? `SHAP distributes the gap between the model's base rate and P(${d.predicted_class} | X) = ${(d.confidence/100).toFixed(4)} across the seven inputs; the bars sum exactly to that gap.`
+    : `LIME fits a sparse linear surrogate in a neighbourhood of this observation. Its weights describe local behaviour and are not on the same scale as SHAP values.`;
+
+  renderXai(d);
+  renderContributions(d);
+  renderProvenance(d);
+  icons();
+}
+
+function chip(text, dir) {
+  const up = dir === 'up';
+  const s = document.createElement('span');
+  s.className = `inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-semibold ${
+    up ? 'border-bad-500/35 bg-bad-500/10 text-bad-400' : 'border-cyan-500/35 bg-cyan-500/10 text-cyan-400'}`;
+  s.innerHTML = `<i data-lucide="${up ? 'trending-up' : 'trending-down'}" class="h-3 w-3"></i><span></span>`;
+  s.querySelector('span').textContent = text;
+  return s;
+}
+
+function renderXai(d) {
+  const url  = state.tab === 'shap' ? d.shap_image_url : d.lime_image_url;
+  const img  = $('xaiImage'), skel = $('xaiSkeleton'), err = $('xaiError');
+
+  $('limeHtml').classList.toggle('hidden', !(state.tab === 'lime' && d.lime_html_url));
+  $('limeHtml').classList.toggle('flex',   !!(state.tab === 'lime' && d.lime_html_url));
+  if (d.lime_html_url) $('limeHtml').href = d.lime_html_url;
+
+  if (!url) { skel.classList.add('hidden'); img.classList.add('hidden'); err.classList.remove('hidden'); return; }
+
+  $('xaiOpen').href = url;
+  skel.classList.remove('hidden');
+  img.classList.add('hidden');
+  err.classList.add('hidden');
+
+  const probe = new Image();
+  probe.onload  = () => { img.src = url; img.classList.remove('hidden'); skel.classList.add('hidden'); };
+  probe.onerror = () => { skel.classList.add('hidden'); err.classList.remove('hidden'); };
+  probe.src = url;
+}
+
+function renderContributions(d) {
+  const body = $('contribBody');
+  body.innerHTML = '';
+  const shap = d.shap_contributions || {};
+  const lime = d.lime_contributions || {};
+  const maxAbs = Math.max(...Object.values(shap).map(Math.abs), 1e-9);
+
+  state.features
+    .map(f => ({ f, phi: shap[f.name] ?? 0, w: lime[f.name] ?? 0 }))
+    .sort((a, b) => Math.abs(b.phi) - Math.abs(a.phi))
+    .forEach(({ f, phi, w }) => {
+      const value = d.inputs_used[f.name];
+      const pos = phi >= 0;
+      const width = (Math.abs(phi) / maxAbs) * 50;
+      const tr = document.createElement('tr');
+      tr.className = 'transition hover:bg-ink-750/40';
+      tr.innerHTML = `
+        <td class="px-5 py-2.5">
+          <div class="flex items-center gap-2">
+            <i data-lucide="${ICONS[f.name] || 'circle'}" class="h-3.5 w-3.5 text-mist-500"></i>
+            <span class="font-medium text-mist-200">${f.label}</span>
+          </div>
+        </td>
+        <td class="num px-5 py-2.5 text-right font-mono text-mist-300">${f.integer ? value : Number(value).toFixed(1)}<span class="ml-0.5 text-[10px] text-mist-500">${f.unit === 'count' ? '' : f.unit}</span></td>
+        <td class="num px-5 py-2.5 text-right font-mono font-semibold ${pos ? 'text-bad-400' : 'text-cyan-400'}">${phi >= 0 ? '+' : ''}${phi.toFixed(4)}</td>
+        <td class="num px-5 py-2.5 text-right font-mono text-mist-400">${w >= 0 ? '+' : ''}${w.toFixed(4)}</td>
+        <td class="px-5 py-2.5">
+          <div class="relative h-1.5 w-full rounded-full bg-ink-750">
+            <div class="absolute left-1/2 top-0 h-full w-px bg-ink-500"></div>
+            <div class="absolute top-0 h-full rounded-full ${pos ? 'bg-bad-500' : 'bg-cyan-500'}"
+                 style="${pos ? `left:50%;width:${width}%` : `right:50%;width:${width}%`}"></div>
+          </div>
+        </td>`;
+      body.appendChild(tr);
+    });
+  icons();
+}
+
+function renderProvenance(d) {
+  const seqNote = {
+    client_history: 'dashboard buffer',
+    partial_history_padded: 'partial buffer, padded',
+    repeated_snapshot: 'snapshot repeated',
+    not_applicable: '—',
+  }[d.sequence_source] || d.sequence_source;
+
+  const items = [
+    ['Model', d.model_name],
+    ['Request ID', d.request_id],
+    ['Total latency', `${d.timing_ms.total} ms`],
+    ['Prediction', `${d.timing_ms.prediction} ms`],
+    ['SHAP', `${d.timing_ms.shap} ms`],
+    ['LIME', `${d.timing_ms.lime} ms`],
+    ['LSTM window', d.model === 'lstm' ? `k=${d.sequence_length} (${seqNote})` : '—'],
+    ['Schema', d.legacy_schema ? `legacy · imputed ${d.imputed_fields.join(', ')}` : 'canonical'],
+  ];
+  $('provenance').innerHTML = items.map(([k, v]) => `
+    <div class="min-w-0">
+      <dt class="text-[10px] uppercase tracking-wider text-mist-500">${k}</dt>
+      <dd class="num mt-0.5 truncate font-mono text-[11.5px] text-mist-300" title="${v}">${v}</dd>
+    </div>`).join('');
+}
+
+/* number roll-up, purely cosmetic */
+function countUp(el, target, suffix = '') {
+  const from = parseFloat(el.dataset.v || '0');
+  const t0 = performance.now(), dur = 520;
+  const tick = (now) => {
+    const p = Math.min(1, (now - t0) / dur);
+    const eased = 1 - Math.pow(1 - p, 3);
+    el.textContent = (from + (target - from) * eased).toFixed(2) + suffix;
+    if (p < 1) requestAnimationFrame(tick); else el.dataset.v = target;
+  };
+  requestAnimationFrame(tick);
+}
+
+/* ------------------------------------------------------------------ wire */
+document.addEventListener('DOMContentLoaded', () => {
+  icons();
+  $('apiDocsLink').href = `${API}/docs`;
+  $('offlineApiUrl').textContent = API;
+
+  $('runBtn').addEventListener('click', runPrediction);
+  $('randomBtn').addEventListener('click', randomise);
+  $('clearHistory').addEventListener('click', () => {
+    state.history = []; syncHistoryPanel(); toast('Lookback buffer cleared.');
+  });
+
+  document.querySelectorAll('.preset').forEach(b =>
+    b.addEventListener('click', () => applyPreset(b.dataset.preset)));
+
+  document.querySelectorAll('.xtab').forEach(b =>
+    b.addEventListener('click', () => {
+      state.tab = b.dataset.tab;
+      document.querySelectorAll('.xtab').forEach(x => {
+        const on = x.dataset.tab === state.tab;
+        x.classList.toggle('seg-active', on);
+        x.classList.toggle('text-mist-100', on);
+        x.classList.toggle('text-mist-400', !on);
+      });
+      if (state.last) { renderXai(state.last); render(state.last); }
+    }));
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && e.target.tagName !== 'BUTTON') {
+      e.preventDefault(); runPrediction();
+    }
+  });
+
+  checkHealth();
+  setInterval(() => { if (!state.busy) checkHealth(); }, 15000);
+});
+
+// Exposed for debugging and for the automated frontend tests (UT-01 … UT-10).
+// `window.state` is not used: that name does not take an own property on the
+// window object in every browser, so it silently fails to stick.
+window.fogState = state;
+window.fogRunPrediction = runPrediction;
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+.git/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+__MACOSX/
+.playwright-mcp/
+*.pdf
+
+# Generated during Docker build
+backend/data/
+backend/models/
+backend/shap_images/
+results/

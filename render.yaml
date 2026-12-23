@@ -1,0 +1,16 @@
+# Render Blueprint — single Docker web service serving API + dashboard
+# Note: Random Forest + PyTorch + SHAP/LIME typically use >512 MB RAM,
+# so `standard` (2 GB RAM) is recommended instead of the 512 MB free tier.
+services:
+  - type: web
+    name: fog-node-xai
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: standard
+    healthCheckPath: /health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: ALLOWED_ORIGINS
+        value: "*"
